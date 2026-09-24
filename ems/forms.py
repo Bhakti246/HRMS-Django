@@ -76,6 +76,9 @@ class EmployeeForm(StyledForm):
     def __init__(self, *args, **kwargs):
         self.company = kwargs.pop("company", None)
         super().__init__(*args, **kwargs)
+        # Keep older employee records editable when this workflow field was
+        # introduced after the original employee form.
+        self.fields["employee_type"].required = False
         if self.company:
             self.fields["department"].queryset = Department.objects.filter(company=self.company, active=True)
             self.fields["designation"].queryset = Designation.objects.filter(company=self.company, active=True)
@@ -107,6 +110,8 @@ class EmployeeForm(StyledForm):
         return username
     def clean(self):
         data = super().clean()
+        if not data.get("employee_type"):
+            data["employee_type"] = "permanent"
         password = data.get("temporary_password")
         confirmation = data.get("confirm_password")
         if not self.instance.pk and password != confirmation:
@@ -159,6 +164,9 @@ class EmployeeForm(StyledForm):
             )
             UserAccountProfile.objects.create(user=user, must_change_password=True)
         obj.user = user
+        user.first_name = self.cleaned_data["first_name"].strip().upper()
+        user.last_name = self.cleaned_data.get("last_name", "").strip().upper()
+        obj.middle_name = self.cleaned_data.get("middle_name", "").strip().upper()
         if commit: obj.save(); self.save_m2m()
         return obj
 

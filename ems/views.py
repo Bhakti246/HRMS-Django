@@ -132,13 +132,17 @@ def attendance_payload(employee):
     }
 
 def verify_employee_identity(request, employee):
-    """Verify the submitted employee number and password against the logged-in account."""
-    supplied_id = request.POST.get("employee_id", "").strip()
-    supplied_password = request.POST.get("password", "")
+    """Verify attendance using the employee number and date of birth."""
+    supplied_id = request.POST.get("employee_id", "").strip().upper()
+    supplied_dob = request.POST.get("date_of_birth", "").strip()
     if employee.status != Employee.Status.ACTIVE:
         return "Your employee account is inactive."
-    if supplied_id != employee.employee_id or not employee.user.check_password(supplied_password):
-        return "Employee number or account password could not be verified."
+    if not supplied_id or not supplied_dob:
+        return "Employee number and date of birth are required."
+    if supplied_id != employee.employee_id.upper():
+        return "Employee number and date of birth do not match an employee record."
+    if not employee.date_of_birth or supplied_dob != employee.date_of_birth.isoformat():
+        return "Employee number and date of birth do not match an employee record."
     return None
 
 @company_required
@@ -294,6 +298,12 @@ def attendance_action(request):
             return json_result(False, "Your account is not linked to exactly one employee profile.", 403)
         return employee
     action = request.POST.get("action")
+    identity_error = verify_employee_identity(request, employee)
+    if identity_error:
+        if wants_json(request):
+            return json_result(False, identity_error, 403, error_code="INVALID_IDENTITY")
+        messages.error(request, identity_error)
+        return redirect("ems:profile")
     if action == "verify":
         error = verify_employee_identity(request, employee)
         if error:
@@ -310,7 +320,6 @@ def attendance_action(request):
     status = 400
     error_code = "INVALID_ACTION"
     with transaction.atomic():
-        attendance = Attendance.objects.select_for_update().filter(employee=employee, date=timezone.localdate()).first()
         employee = Employee.objects.select_for_update().get(pk=employee.pk)
         attendance = Attendance.objects.select_for_update().filter(employee=employee, date=timezone.localdate()).first()
         active = AttendanceSession.objects.select_for_update().filter(attendance=attendance, punch_out__isnull=True).first() if attendance else None

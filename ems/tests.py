@@ -32,7 +32,7 @@ class AttendanceWorkflowTests(TestCase):
         self.post_action("punch_out")
         self.assertEqual(AttendanceSession.objects.filter(attendance__employee=self.employee, punch_out__isnull=True).count(), 0)
         self.post_action("punch_in")
-        self.assertEqual(AttendanceSession.objects.filter(attendance__employee=self.employee).count(), 1)
+        self.assertEqual(AttendanceSession.objects.filter(attendance__employee=self.employee).count(), 2)
 
     def test_identity_and_ownership_are_enforced(self):
         self.post_action("punch_in", employee_id="OTHER-001")
@@ -178,12 +178,12 @@ class AttendanceWorkflowTests(TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertFalse(Attendance.objects.filter(date__gt=timezone.localdate()).exists())
 
-    def test_second_punch_in_after_punch_out_is_rejected(self):
+    def test_break_and_resume_create_separate_completed_sessions(self):
         self.post_action("punch_in")
         self.post_action("punch_out")
         response = self.post_action("punch_in")
         self.assertEqual(response.status_code, 302)
-        self.assertEqual(AttendanceSession.objects.filter(attendance__employee=self.employee).count(), 1)
+        self.assertEqual(AttendanceSession.objects.filter(attendance__employee=self.employee).count(), 2)
 
     def test_next_attendance_day_requires_twelve_hour_rest_period(self):
         attendance = Attendance.objects.create(company=self.company, employee=self.employee, date=date.today() - timedelta(days=1), check_in="09:00:00", check_out="18:00:00")
@@ -226,6 +226,7 @@ class AttendanceWorkflowTests(TestCase):
             "date_of_birth": "1992-02-03", "joining_date": str(date.today()),
             "gender": "other", "address": "", "status": "active",
             "emergency_contact": "", "employment_type": "full_time",
+            "employee_type": "permanent",
         })
         self.assertTrue(form.is_valid(), form.errors)
         employee = form.save(commit=False); employee.company = self.company; employee.save()

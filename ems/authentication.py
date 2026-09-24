@@ -12,6 +12,13 @@ class UsernameOrEmailBackend(ModelBackend):
         user = User.objects.filter(username__iexact=username).first()
         if user is None:
             user = User.objects.filter(email__iexact=username).first()
+        if user is not None:
+            # Employee uses a ForeignKey in the multi-company schema, so the
+            # reverse relation is ``employees`` rather than ``employee``.
+            # Staff/admin accounts may legitimately have no employee row.
+            employee_qs = user.employees.all()
+            if employee_qs.exists() and not employee_qs.filter(status="active").exists():
+                return None
         if user and user.check_password(password) and self.user_can_authenticate(user):
             return user
         return None
