@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Company events | HRMS{% endblock %}
+{% block page_title %}Company events{% endblock %}
+{% block content %}
+<div class="page-head"><div><p class="eyebrow">Calendar & celebrations</p><h1>Company events</h1><p class="muted">Keep shared dates and upcoming employee milestones visible.</p></div><a class="btn primary" href="{% url 'ems:event_add' %}">Add event</a></div>
+<div class="two-col">
+  <section class="card"><h2>Upcoming celebrations</h2><div class="divider"></div>{% for item in celebrations %}<div class="list-row"><span><strong>{{ item.name }}</strong><br><small class="muted">{{ item.label }}</small></span><span>{{ item.date|date:"d M" }}</span></div>{% empty %}<p class="muted">No celebrations in the next 30 days.</p>{% endfor %}</section>
+  <section class="card"><h2>Company calendar</h2><div class="divider"></div>{% for record in records %}<div class="list-row"><span><strong>{{ record.title }}</strong><br><small class="muted">{{ record.get_event_type_display|default:record.event_type }} · {{ record.get_audience_display }}</small></span><span>{{ record.event_date|date:"d M Y" }}</span></div>{% empty %}<p class="muted">No company events added.</p>{% endfor %}</section>
+</div>
+{% endblock %}

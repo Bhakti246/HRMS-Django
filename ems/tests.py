@@ -4,8 +4,10 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 from django.core.management import call_command
+from django.core.cache import cache
 from io import StringIO
-from .models import Attendance, AttendanceSession, Company, CompanyHoliday, CompanyMembership, Department, Designation, Employee, EmployeeSalary, LeaveRequest, Payroll, UserAccountProfile, WorkSchedule
+from django.core.files.uploadedfile import SimpleUploadedFile
+from .models import Attendance, AttendanceSession, Company, CompanyHoliday, CompanyMembership, Department, Designation, Employee, EmployeeDocument, EmployeeSalary, LeaveRequest, Payroll, UserAccountProfile, WorkSchedule
 from .forms import EmployeeForm
 from .services.payroll import calculate_payroll
 
@@ -20,8 +22,12 @@ class AttendanceWorkflowTests(TestCase):
         CompanyMembership.objects.create(user=self.user, company=self.company)
         self.client.login(username="staff@example.test", password="Password@123")
 
-    def post_action(self, action, employee_id="TEST-001", password="Password@123"):
-        return self.client.post(reverse("ems:attendance_action"), {"action": action, "employee_id": employee_id, "password": password})
+    def post_action(self, action, employee_id="TEST-001", date_of_birth="1990-01-02"):
+        return self.client.post(reverse("ems:attendance_action"), {
+            "action": action,
+            "employee_id": employee_id,
+            "date_of_birth": date_of_birth,
+        })
 
     def test_profile_and_punch_lifecycle(self):
         self.assertEqual(self.client.get(reverse("ems:profile")).status_code, 200)
@@ -31,19 +37,20 @@ class AttendanceWorkflowTests(TestCase):
         self.assertEqual(AttendanceSession.objects.filter(attendance__employee=self.employee).count(), 1)
         self.post_action("punch_out")
         self.assertEqual(AttendanceSession.objects.filter(attendance__employee=self.employee, punch_out__isnull=True).count(), 0)
-        self.post_action("punch_in")
-        self.assertEqual(AttendanceSession.objects.filter(attendance__employee=self.employee).count(), 2)
+        response = self.post_action("punch_in")
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(AttendanceSession.objects.filter(attendance__employee=self.employee).count(), 1)
 
     def test_identity_and_ownership_are_enforced(self):
         self.post_action("punch_in", employee_id="OTHER-001")
         self.assertFalse(AttendanceSession.objects.exists())
-        self.post_action("punch_in", password="WrongPassword@123")
+        self.post_action("punch_in", date_of_birth="1991-01-02")
         self.assertFalse(AttendanceSession.objects.exists())
 
     def test_ajax_attendance_response(self):
         response = self.client.post(
             reverse("ems:attendance_action"),
-            {"action": "punch_in", "employee_id": "TEST-001", "password": "Password@123"},
+            {"action": "punch_in", "employee_id": "TEST-001", "date_of_birth": "1990-01-02"},
             HTTP_X_REQUESTED_WITH="XMLHttpRequest",
         )
         self.assertEqual(response.status_code, 200)
@@ -53,7 +60,7 @@ class AttendanceWorkflowTests(TestCase):
     def test_logged_in_employee_can_punch_without_extra_verification(self):
         response = self.client.post(
             reverse("ems:attendance_action"),
-            {"action": "punch_in"},
+            {"action": "punch_in", "employee_id": "TEST-001", "date_of_birth": "1990-01-02"},
             HTTP_X_REQUESTED_WITH="XMLHttpRequest",
         )
         self.assertEqual(response.status_code, 200)
@@ -62,7 +69,7 @@ class AttendanceWorkflowTests(TestCase):
     def test_ajax_verification_returns_identity_result(self):
         response = self.client.post(
             reverse("ems:attendance_action"),
-            {"action": "verify", "employee_id": "TEST-001", "password": "Password@123"},
+            {"action": "verify", "employee_id": "TEST-001", "date_of_birth": "1990-01-02"},
             HTTP_X_REQUESTED_WITH="XMLHttpRequest",
         )
         self.assertEqual(response.status_code, 200)
@@ -72,7 +79,7 @@ class AttendanceWorkflowTests(TestCase):
     def test_ajax_invalid_identity_has_contextual_error(self):
         response = self.client.post(
             reverse("ems:attendance_action"),
-            {"action": "verify", "employee_id": "001", "password": "Password@123"},
+            {"action": "verify", "employee_id": "001", "date_of_birth": "1990-01-02"},
             HTTP_X_REQUESTED_WITH="XMLHttpRequest",
         )
         self.assertEqual(response.status_code, 403)
@@ -83,7 +90,7 @@ class AttendanceWorkflowTests(TestCase):
         self.post_action("punch_in")
         response = self.client.post(
             reverse("ems:attendance_action"),
-            {"action": "punch_in", "employee_id": "TEST-001", "password": "Password@123"},
+            {"action": "punch_in", "employee_id": "TEST-001", "date_of_birth": "1990-01-02"},
             HTTP_X_REQUESTED_WITH="XMLHttpRequest",
         )
         self.assertEqual(response.status_code, 409)
@@ -91,25 +98,25 @@ class AttendanceWorkflowTests(TestCase):
 
     def test_attendance_api_returns_server_state_and_durations(self):
         response = self.client.post(
-            reverse("ems:attendance_action"), {"action": "punch_in"}, HTTP_X_REQUESTED_WITH="XMLHttpRequest"
+            reverse("ems:attendance_action"), {"action": "punch_in", "employee_id": "TEST-001", "date_of_birth": "1990-01-02"}, HTTP_X_REQUESTED_WITH="XMLHttpRequest"
         )
         self.assertEqual(response.json()["state"], "WORKING")
         self.assertIn("working_seconds", response.json())
-        self.client.post(reverse("ems:attendance_action"), {"action": "start_break"}, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.client.post(reverse("ems:attendance_action"), {"action": "start_break", "employee_id": "TEST-001", "date_of_birth": "1990-01-02"}, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
         response = self.client.get(reverse("ems:attendance_state"), HTTP_X_REQUESTED_WITH="XMLHttpRequest")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["state"], "ON_BREAK")
 
     def test_working_time_base_excludes_open_session(self):
         response = self.client.post(
-            reverse("ems:attendance_action"), {"action": "punch_in"}, HTTP_X_REQUESTED_WITH="XMLHttpRequest"
+            reverse("ems:attendance_action"), {"action": "punch_in", "employee_id": "TEST-001", "date_of_birth": "1990-01-02"}, HTTP_X_REQUESTED_WITH="XMLHttpRequest"
         )
         self.assertEqual(response.json()["working_seconds"], 0)
         self.assertEqual(response.json()["data"]["working_time"], "00:00:00")
 
     def test_punch_out_without_open_session_returns_conflict(self):
         response = self.client.post(
-            reverse("ems:attendance_action"), {"action": "punch_out"}, HTTP_X_REQUESTED_WITH="XMLHttpRequest"
+            reverse("ems:attendance_action"), {"action": "punch_out", "employee_id": "TEST-001", "date_of_birth": "1990-01-02"}, HTTP_X_REQUESTED_WITH="XMLHttpRequest"
         )
         self.assertEqual(response.status_code, 409)
         self.assertEqual(response.json()["error_code"], "NO_OPEN_SESSION")
@@ -129,7 +136,7 @@ class AttendanceWorkflowTests(TestCase):
         self.post_action("start_break")
         response = self.client.post(
             reverse("ems:attendance_action"),
-            {"action": "punch_in"},
+            {"action": "punch_in", "employee_id": "TEST-001", "date_of_birth": "1990-01-02"},
             HTTP_X_REQUESTED_WITH="XMLHttpRequest",
         )
         self.assertEqual(response.status_code, 200)
@@ -173,7 +180,7 @@ class AttendanceWorkflowTests(TestCase):
         self.assertRedirects(response, reverse("ems:login"))
 
     def test_future_date_and_wrong_identity_are_rejected(self):
-        response = self.post_action("punch_in", password="WrongPassword@123")
+        response = self.post_action("punch_in", date_of_birth="1991-01-02")
         self.assertFalse(AttendanceSession.objects.exists())
         self.assertEqual(response.status_code, 302)
         self.assertFalse(Attendance.objects.filter(date__gt=timezone.localdate()).exists())
@@ -183,7 +190,7 @@ class AttendanceWorkflowTests(TestCase):
         self.post_action("punch_out")
         response = self.post_action("punch_in")
         self.assertEqual(response.status_code, 302)
-        self.assertEqual(AttendanceSession.objects.filter(attendance__employee=self.employee).count(), 2)
+        self.assertEqual(AttendanceSession.objects.filter(attendance__employee=self.employee).count(), 1)
 
     def test_next_attendance_day_requires_twelve_hour_rest_period(self):
         attendance = Attendance.objects.create(company=self.company, employee=self.employee, date=date.today() - timedelta(days=1), check_in="09:00:00", check_out="18:00:00")
@@ -195,7 +202,7 @@ class AttendanceWorkflowTests(TestCase):
         )
         response = self.client.post(
             reverse("ems:attendance_action"),
-            {"action": "punch_in"},
+            {"action": "punch_in", "employee_id": "TEST-001", "date_of_birth": "1990-01-02"},
             HTTP_X_REQUESTED_WITH="XMLHttpRequest",
         )
         self.assertEqual(response.status_code, 409)
@@ -211,7 +218,7 @@ class AttendanceWorkflowTests(TestCase):
         )
         response = self.client.post(
             reverse("ems:attendance_action"),
-            {"action": "punch_in"},
+            {"action": "punch_in", "employee_id": "TEST-001", "date_of_birth": "1990-01-02"},
             HTTP_X_REQUESTED_WITH="XMLHttpRequest",
         )
         self.assertEqual(response.status_code, 200)
@@ -261,6 +268,19 @@ class AttendanceWorkflowTests(TestCase):
         response = self.client.post(reverse("ems:login"), {"username": "staff@example.test", "password": "Password@123"})
         self.assertRedirects(response, reverse("ems:dashboard"))
 
+    def test_login_rate_limit_blocks_repeated_invalid_attempts(self):
+        self.client.logout()
+        cache.clear()
+        for _ in range(10):
+            self.client.post(reverse("ems:login"), {"username": "bad-user", "password": "wrong"}, REMOTE_ADDR="198.51.100.10")
+        response = self.client.post(reverse("ems:login"), {"username": "bad-user", "password": "wrong"}, REMOTE_ADDR="198.51.100.10")
+        self.assertContains(response, "Too many sign-in attempts")
+
+    def test_health_check_is_available(self):
+        response = self.client.get(reverse("ems:health"))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"status": "ok"})
+
     def test_leave_decision_rejects_get_and_invalid_status(self):
         admin = User.objects.create_superuser("admin2@example.test", "admin2@example.test", "Password@123")
         CompanyMembership.objects.create(user=admin, company=self.company, role=CompanyMembership.Role.OWNER)
@@ -270,6 +290,20 @@ class AttendanceWorkflowTests(TestCase):
         self.client.post(reverse("ems:leave_decision", args=[leave.pk, "not-a-status"]))
         leave.refresh_from_db()
         self.assertEqual(leave.status, LeaveRequest.Status.PENDING)
+
+    def test_employee_document_is_private_and_downloadable_only_by_owner(self):
+        response = self.client.post(reverse("ems:document_upload"), {
+            "document_type": "identity", "title": "Identity proof", "notes": "",
+            "file": SimpleUploadedFile("identity.pdf", b"private test document", content_type="application/pdf"),
+        })
+        self.assertRedirects(response, reverse("ems:profile"))
+        document = EmployeeDocument.objects.get(employee=self.employee)
+        self.assertEqual(self.client.get(reverse("ems:document_download", args=[document.pk])).status_code, 200)
+
+        other = User.objects.create_user("other@example.test", password="Password@123")
+        CompanyMembership.objects.create(user=other, company=self.company)
+        self.client.force_login(other)
+        self.assertEqual(self.client.get(reverse("ems:document_download", args=[document.pk])).status_code, 403)
 
 
 class CompanyOnboardingTests(TestCase):

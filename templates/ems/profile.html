@@ -16,8 +16,12 @@
     <a class="btn" href="{% url 'ems:attendance' %}">Attendance history</a>
   </section>
 
+  <nav class="profile-tabs" aria-label="Employee profile sections">
+    <a href="#overview">Overview</a><a href="#personal">Personal</a><a href="#professional">Professional</a><a href="#documents">Documents</a><a href="#attendance">Attendance</a><a href="#leave">Leave</a><a href="#payroll">Payroll</a><a href="#activity">Activity</a>
+  </nav>
+
   <div class="two-col">
-    <section class="card">
+    <section class="card" id="attendance">
       <div class="section-head">
         <div>
           <h2>Today's attendance</h2>
@@ -53,7 +57,7 @@
       <p class="muted small-note">Punch in records the current server date/time. Punch out and breaks are recorded separately.</p>
     </section>
 
-    <section class="card">
+    <section class="card" id="activity">
       <h2>Today's punch history</h2>
       <div class="divider"></div>
       <div class="table-wrap">
@@ -77,7 +81,7 @@
   </div>
 
   <div class="two-col">
-    <section class="card">
+    <section class="card" id="personal">
       <h2>Personal information</h2>
       <div class="divider"></div>
       <div class="info-list">
@@ -85,9 +89,12 @@
         <div><span>Phone</span><strong>{{ employee.phone }}</strong></div>
         <div><span>Date of birth</span><strong>{{ employee.date_of_birth|default:"Not recorded" }}</strong></div>
         <div><span>Emergency contact</span><strong>{{ employee.emergency_contact|default:"Not recorded" }}</strong></div>
+        <div><span>Blood group</span><strong>{{ employee.blood_group|default:"Not recorded" }}</strong></div>
+        <div><span>Marital status</span><strong>{{ employee.marital_status|default:"Not recorded" }}</strong></div>
+        <div><span>Current address</span><strong>{{ employee.current_address|default:employee.address|default:"Not recorded" }}</strong></div>
       </div>
     </section>
-    <section class="card">
+    <section class="card" id="professional">
       <h2>Professional information</h2>
       <div class="divider"></div>
       <div class="info-list">
@@ -95,7 +102,14 @@
         <div><span>Designation</span><strong>{{ employee.designation }}</strong></div>
         <div><span>Joining date</span><strong>{{ employee.joining_date }}</strong></div>
         <div><span>Status</span><strong>{{ employee.get_status_display }}</strong></div>
+        <div><span>Work location</span><strong>{{ employee.work_location|default:"Not recorded" }}</strong></div>
+        <div><span>Reporting manager</span><strong>{{ employee.reporting_manager.full_name|default:"Not assigned" }}</strong></div>
+        <div><span>Education & skills</span><strong>{{ employee.education|default:"Not recorded" }}{% if employee.skills %}<br>{{ employee.skills }}{% endif %}</strong></div>
       </div>
     </section>
+  </div>
+  <div class="two-col">
+    <section class="card" id="documents"><div class="section-head"><div><h2>Secure documents</h2><p class="muted">Files are downloaded only through an authenticated, company-scoped endpoint.</p></div><a class="btn" href="{% url 'ems:document_upload' %}">Upload document</a></div><div class="divider"></div>{% for document in documents %}<div class="list-row"><span><strong>{{ document.title }}</strong><br><small class="muted">{{ document.document_type }} · {{ document.get_status_display }}</small></span><a class="btn small" href="{% url 'ems:document_download' document.pk %}">Download</a></div>{% empty %}<p class="muted">No documents uploaded.</p>{% endfor %}</section>
+    <section class="card" id="leave"><h2>Celebrations</h2><div class="divider"></div>{% for item in celebrations %}<div class="list-row"><span>{{ item.label }}<br><small class="muted">{{ item.name }}</small></span><strong>{{ item.date|date:"d M" }}</strong></div>{% empty %}<p class="muted">No upcoming celebrations.</p>{% endfor %}</section>
   </div>
 {% endblock %}

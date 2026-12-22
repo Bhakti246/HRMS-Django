@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}Notifications | HRMS{% endblock %}
+{% block page_title %}Notifications{% endblock %}
+{% block content %}
+<div class="page-head"><div><p class="eyebrow">Personal inbox</p><h1>Notifications</h1><p class="muted">Only notifications for your authenticated account are shown.</p></div><form method="post">{% csrf_token %}<button class="btn" type="submit">Mark all as read</button></form></div>
+<section class="card">{% for record in records %}<div class="list-row{% if not record.read_at %} notification-unread{% endif %}"><span><strong>{{ record.title }}</strong><br><small class="muted">{{ record.body }}</small></span><span class="muted">{{ record.created_at|date:"d M, H:i" }}</span></div>{% empty %}<p class="muted">You have no notifications.</p>{% endfor %}</section>
+{% endblock %}

@@ -5,7 +5,9 @@
     <h1>{% block page_title %}HRMS{% endblock %}</h1>
   </div>
   <div class="topbar-tools">
-    <input class="global-search" type="search" placeholder="Search workspace" aria-label="Search workspace">
+    <label class="sr-only" for="globalSearch">Search this page</label>
+    <input class="global-search" id="globalSearch" type="search" placeholder="Search this page" aria-label="Search this page" data-global-search>
+    <span class="search-status" data-search-status aria-live="polite"></span>
     <span class="notification-pill">0 unread</span>
     <a class="user-chip" href="{% url 'ems:profile' %}">
       <span>{{ request.user.get_full_name|default:request.user.username|slice:":2"|upper }}</span>

@@ -15,6 +15,7 @@
     {% if form.errors %}
       <div class="toast error">Your username or password is incorrect.</div>
     {% endif %}
+    {% if rate_limited %}<div class="toast warning">Too many sign-in attempts. Please wait a minute and try again.</div>{% endif %}
     <form method="post" class="grid">
       {% csrf_token %}
       <input type="hidden" name="next" value="{{ next }}">

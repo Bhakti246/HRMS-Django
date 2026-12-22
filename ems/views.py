@@ -1,4 +1,5 @@
 import csv
+import hashlib
 from datetime import date, timedelta
 from functools import wraps
 from django.conf import settings
@@ -7,16 +8,18 @@ from django.contrib.auth.forms import AuthenticationForm
 from django.contrib import messages
 from django.contrib.auth import logout
 from django.contrib.auth.decorators import login_required
+from django.core.cache import cache
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
+from django.db import connections
 from django.db.models import Count, Q
-from django.http import HttpResponse, HttpResponseForbidden, JsonResponse
+from django.http import FileResponse, HttpResponse, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.utils.text import slugify
 from django.contrib.auth.models import User
-from .forms import AttendanceForm, CompanySetupForm, DepartmentForm, DesignationForm, EmployeeForm, EmployeeSalaryForm, JobForm, LeaveForm, PasswordChangeForm, PayrollForm, PayrollPreviewForm, PerformanceForm, SettingForm, WorkScheduleForm
-from .models import Attendance, AttendanceSession, AuditLog, Company, CompanyMembership, CompanySetting, Department, Designation, Employee, EmployeeSalary, Job, LeaveRequest, Payroll, PerformanceReview, UserAccountProfile, WorkSchedule
+from .forms import AttendanceForm, CompanyEventForm, CompanySetupForm, DepartmentForm, DesignationForm, EmployeeDocumentForm, EmployeeForm, EmployeeSalaryForm, JobForm, LeaveForm, PasswordChangeForm, PayrollForm, PayrollPreviewForm, PerformanceForm, SettingForm, WorkScheduleForm
+from .models import Attendance, AttendanceSession, AuditLog, Company, CompanyEvent, CompanyMembership, CompanySetting, Department, Designation, Employee, EmployeeDocument, EmployeeSalary, EmployeeMilestone, Job, LeaveRequest, Notification, Payroll, PerformanceReview, UserAccountProfile, WorkSchedule
 from .services.payroll import calculate_payroll, month_period
 
 MANAGEMENT_ROLES = {CompanyMembership.Role.OWNER, CompanyMembership.Role.HR_ADMIN, CompanyMembership.Role.HR_MANAGER}
@@ -100,6 +103,35 @@ def format_duration(value):
 def paginate(request, records, per_page=12):
     return Paginator(records, per_page).get_page(request.GET.get("page"))
 
+
+def upcoming_celebrations(company, today=None):
+    """Return privacy-safe, yearless celebrations for the next 30 days."""
+    today = today or timezone.localdate()
+    employees = Employee.objects.filter(company=company, status=Employee.Status.ACTIVE).select_related("user")
+    items = []
+    for employee in employees:
+        for field, label in (("date_of_birth", "Birthday"), ("joining_date", "Work anniversary"), ("marriage_anniversary", "Marriage anniversary")):
+            value = getattr(employee, field, None)
+            if not value:
+                continue
+            try:
+                occurrence = value.replace(year=today.year)
+            except ValueError:
+                occurrence = value.replace(year=today.year, day=28)
+            if occurrence < today:
+                occurrence = occurrence.replace(year=today.year + 1)
+            if (occurrence - today).days <= 30:
+                items.append({"date": occurrence, "label": label, "name": employee.full_name})
+    return sorted(items, key=lambda item: item["date"])
+
+
+def create_notification(company, recipient, category, title, body="", url="", dedupe_key=""):
+    if dedupe_key:
+        existing = Notification.objects.filter(company=company, recipient=recipient, dedupe_key=dedupe_key).first()
+        if existing:
+            return existing
+    return Notification.objects.create(company=company, recipient=recipient, category=category, title=title, body=body, url=url, dedupe_key=dedupe_key)
+
 def attendance_payload(employee):
     today = timezone.localdate()
     attendance = Attendance.objects.filter(company=employee.company, employee=employee, date=today).prefetch_related("sessions").first()
@@ -160,6 +192,8 @@ def dashboard(request):
             "recent_leaves": employee.leave_requests.all()[:5],
             "payroll": employee.payrolls.first(),
             "server_now": timezone.now().isoformat(),
+            "celebrations": upcoming_celebrations(request.company),
+            "notifications": Notification.objects.filter(company=request.company, recipient=request.user)[:5],
         }
         if context["today_attendance"]:
             context["working_time"] = format_duration(context["today_attendance"].completed_sessions_total)
@@ -181,6 +215,8 @@ def dashboard(request):
         "payroll_total": sum((p.net_salary for p in Payroll.objects.filter(company=request.company, pay_period__year=today.year, pay_period__month=today.month)), start=0),
         "recent_leaves": LeaveRequest.objects.filter(company=request.company).select_related("employee__user")[:5],
         "department_counts": Department.objects.filter(company=request.company).annotate(count=Count("employees")),
+        "celebrations": upcoming_celebrations(request.company),
+        "notifications": Notification.objects.filter(company=request.company, recipient=request.user)[:5],
     }
     return render(request, "ems/dashboard.html", context)
 
@@ -191,6 +227,15 @@ def entrypoint(request):
     if not Company.objects.filter(active=True).exists():
         return redirect("ems:setup")
     return redirect("ems:login")
+
+
+def health(request):
+    """Unauthenticated liveness/readiness probe for Render and monitoring."""
+    try:
+        connections["default"].cursor().execute("SELECT 1")
+    except Exception:
+        return JsonResponse({"status": "unhealthy"}, status=503)
+    return JsonResponse({"status": "ok"})
 
 
 def setup(request):
@@ -241,14 +286,23 @@ def login_view(request):
     if request.user.is_authenticated:
         return redirect("ems:dashboard")
     form = AuthenticationForm(request, data=request.POST or None)
-    if request.method == "POST" and form.is_valid():
+    identity = f"{request.META.get('REMOTE_ADDR', 'unknown')}:{request.POST.get('username', '').strip().lower()}"
+    rate_key = "ems-login:" + hashlib.sha256(identity.encode()).hexdigest()
+    attempts = cache.get(rate_key, 0)
+    blocked = request.method == "POST" and attempts >= 10
+    if blocked:
+        form.add_error(None, "Too many sign-in attempts. Please wait a minute and try again.")
+    elif request.method == "POST" and form.is_valid():
         user = form.get_user()
+        cache.delete(rate_key)
         login(request, user)
         account_profile = UserAccountProfile.objects.filter(user=user).first()
         if account_profile and account_profile.must_change_password:
             return redirect("ems:password_change")
         return redirect(request.POST.get("next") or "ems:dashboard")
-    return render(request, "registration/login.html", {"form": form, "next": request.GET.get("next", "")})
+    if request.method == "POST" and not form.is_valid() and not blocked:
+        cache.set(rate_key, attempts + 1, 60)
+    return render(request, "registration/login.html", {"form": form, "next": request.GET.get("next", ""), "rate_limited": blocked})
 
 
 @login_required
@@ -284,7 +338,81 @@ def profile(request):
         "active_session": active_session, "working_time": format_duration(today_attendance.completed_sessions_total) if today_attendance else "00:00:00",
         "break_time": format_duration(today_attendance.break_total) if today_attendance else "00:00:00",
         "server_now": timezone.localtime().isoformat(),
+        "documents": employee.documents.select_related("uploaded_by", "verified_by"),
+        "dependents": employee.dependents.filter(active=True),
+        "milestones": employee.milestones.filter(private=False),
+        "celebrations": upcoming_celebrations(request.company),
+        "notifications": Notification.objects.filter(company=request.company, recipient=request.user)[:5],
     })
+
+
+@company_required
+def employee_document_download(request, pk):
+    document = get_object_or_404(EmployeeDocument.objects.select_related("employee"), pk=pk, company=request.company)
+    if not is_admin(request.user, request.company):
+        employee = Employee.objects.filter(user=request.user, company=request.company).first()
+        if not employee or document.employee_id != employee.pk:
+            return render(request, "403.html", status=403)
+    if not document.file:
+        return HttpResponse("Document file is unavailable.", status=404)
+    log_event(request, "employee_document.downloaded", document)
+    response = FileResponse(document.file.open("rb"), as_attachment=True, filename=document.file.name.rsplit("/", 1)[-1])
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+@company_required
+def employee_document_upload(request):
+    employee = employee_or_error(request)
+    if not is_admin(request.user, request.company) and not isinstance(employee, Employee):
+        return employee
+    target = employee
+    if is_admin(request.user, request.company) and request.GET.get("employee"):
+        target = get_object_or_404(Employee, pk=request.GET["employee"], company=request.company)
+    if not isinstance(target, Employee):
+        messages.error(request, "Select an employee before uploading a document.")
+        return redirect("ems:employees")
+    form = EmployeeDocumentForm(request.POST or None, request.FILES or None)
+    if request.method == "POST" and form.is_valid():
+        document = form.save(commit=False); document.employee = target; document.company = request.company; document.uploaded_by = request.user; document.full_clean(); document.save()
+        log_event(request, "employee_document.uploaded", document, employee_id=target.employee_id)
+        messages.success(request, "Document uploaded and queued for verification.")
+        return redirect("ems:profile" if not is_admin(request.user, request.company) else "ems:employees")
+    return render(request, "ems/form.html", {"form": form, "title": "Upload employee document", "cancel_url": "ems:profile"})
+
+
+@admin_required
+def employee_document_verify(request, pk, status):
+    document = get_object_or_404(EmployeeDocument, pk=pk, company=request.company)
+    if request.method != "POST" or status not in {EmployeeDocument.Status.VERIFIED, EmployeeDocument.Status.REJECTED}:
+        return HttpResponseForbidden("POST required")
+    document.status = status; document.verified_by = request.user; document.verified_at = timezone.now(); document.save(update_fields=["status", "verified_by", "verified_at", "updated_at"])
+    log_event(request, f"employee_document.{status}", document)
+    messages.success(request, f"Document marked {status}.")
+    return redirect("ems:employees")
+
+
+@admin_required
+def events(request):
+    records = CompanyEvent.objects.filter(company=request.company)
+    return render(request, "ems/events.html", {"records": records, "celebrations": upcoming_celebrations(request.company)})
+
+
+@admin_required
+def event_form(request):
+    form = CompanyEventForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        event = form.save(commit=False); event.company = request.company; event.save(); log_event(request, "company_event.created", event); messages.success(request, "Company event saved."); return redirect("ems:events")
+    return render(request, "ems/form.html", {"form": form, "title": "Add company event", "cancel_url": "ems:events"})
+
+
+@company_required
+def notifications(request):
+    records = Notification.objects.filter(company=request.company, recipient=request.user)
+    if request.method == "POST":
+        Notification.objects.filter(company=request.company, recipient=request.user, read_at__isnull=True).update(read_at=timezone.now())
+        return redirect("ems:notifications")
+    return render(request, "ems/notifications.html", {"records": records})
 
 @company_required
 def attendance_action(request):

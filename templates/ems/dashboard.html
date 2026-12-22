@@ -52,6 +52,7 @@
           {% include "components/empty_state.html" with title="No leave requests" message="The leave queue is clear." %}
         {% endfor %}
       </section>
+      <section class="card"><h2>Upcoming celebrations</h2><div class="divider"></div>{% for item in celebrations %}<div class="list-row"><span>{{ item.name }}<br><small class="muted">{{ item.label }}</small></span><span>{{ item.date|date:"d M" }}</span></div>{% empty %}<p class="muted">No upcoming celebrations.</p>{% endfor %}</section>
     </div>
 
     <section class="cards">
@@ -97,6 +98,7 @@
           {% include "components/empty_state.html" with title="No payroll yet" message="Payroll records will appear after HR runs payroll." %}
         {% endif %}
       </section>
+      <section class="card"><h2>Upcoming celebrations</h2><div class="divider"></div>{% for item in celebrations %}<div class="list-row"><span>{{ item.label }}<br><small class="muted">{{ item.name }}</small></span><strong>{{ item.date|date:"d M" }}</strong></div>{% empty %}<p class="muted">No upcoming celebrations.</p>{% endfor %}</section>
     </div>
 
     <div class="two-col">

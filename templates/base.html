@@ -6,16 +6,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="icon" href="data:,">
   <title>{% block title %}HRMS{% endblock %}</title>
-  <link rel="stylesheet" href="{% static 'css/app.css' %}?v=20260915-a2z">
+  <link rel="stylesheet" href="{% static 'css/app.css' %}?v=20261222-ui1">
 </head>
 <body class="app-body">
   {% if request.user.is_authenticated %}
     {% include "components/sidebar.html" %}
     <div class="app-frame">
       {% include "components/topbar.html" %}
-      <main class="page">
+      <main class="page" id="main-content" tabindex="-1">
   {% else %}
-    <main class="auth-page">
+    <main class="auth-page" id="main-content" tabindex="-1">
   {% endif %}
       {% include "components/alerts.html" %}
       {% block content %}{% endblock %}
@@ -25,7 +25,7 @@
   {% else %}
   {% endif %}
   <script src="{% static 'js/ajax.js' %}?v=20260915-2"></script>
-  <script src="{% static 'js/app.js' %}"></script>
+  <script src="{% static 'js/app.js' %}?v=20261222-ui1"></script>
   <script src="{% static 'js/attendance.js' %}?v=20260915-2"></script>
 </body>
 </html>

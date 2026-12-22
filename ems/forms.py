@@ -6,7 +6,7 @@ from django.utils import timezone
 from django.utils.text import slugify
 from django.contrib.auth.password_validation import validate_password
 from PIL import Image, UnidentifiedImageError
-from .models import Attendance, CompanyMembership, CompanySetting, Department, Designation, Employee, EmployeeSalary, Job, LeaveRequest, Payroll, PerformanceReview, UserAccountProfile, WorkSchedule
+from .models import Attendance, CompanyEvent, CompanyMembership, CompanySetting, Department, Designation, Employee, EmployeeDependent, EmployeeDocument, EmployeeSalary, Job, LeaveRequest, Payroll, PerformanceReview, UserAccountProfile, WorkSchedule
 
 
 class CompanySetupForm(forms.Form):
@@ -79,6 +79,7 @@ class EmployeeForm(StyledForm):
         # Keep older employee records editable when this workflow field was
         # introduced after the original employee form.
         self.fields["employee_type"].required = False
+        self.fields["probation_period_months"].required = False
         if self.company:
             self.fields["department"].queryset = Department.objects.filter(company=self.company, active=True)
             self.fields["designation"].queryset = Designation.objects.filter(company=self.company, active=True)
@@ -288,3 +289,17 @@ class EmployeeSalaryForm(StyledForm):
         model = EmployeeSalary
         fields = ("monthly_gross", "basic_salary", "hra", "allowances", "fixed_deductions", "bonus", "overtime_enabled", "overtime_multiplier", "effective_from")
         widgets = {"effective_from": forms.DateInput(attrs={"type": "date"})}
+
+
+class EmployeeDocumentForm(StyledForm):
+    class Meta:
+        model = EmployeeDocument
+        fields = ("document_type", "title", "file", "expiry_date", "notes")
+        widgets = {"expiry_date": forms.DateInput(attrs={"type": "date"}), "notes": forms.Textarea(attrs={"rows": 3})}
+
+
+class CompanyEventForm(StyledForm):
+    class Meta:
+        model = CompanyEvent
+        fields = ("title", "event_date", "event_type", "description", "audience", "active")
+        widgets = {"event_date": forms.DateInput(attrs={"type": "date"}), "description": forms.Textarea(attrs={"rows": 3})}
