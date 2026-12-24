@@ -261,6 +261,7 @@ class WorkSchedule(TimeStampedModel):
     company = models.OneToOneField(Company, on_delete=models.CASCADE, related_name="work_schedule")
     expected_daily_hours = models.DecimalField(max_digits=4, decimal_places=2, default=8)
     half_day_hours = models.DecimalField(max_digits=4, decimal_places=2, default=4)
+    shift_start_time = models.TimeField(default=datetime.min.time().replace(hour=9))
     grace_minutes = models.PositiveIntegerField(default=0)
     attendance_deduction_per_absent_day = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     overtime_multiplier = models.DecimalField(max_digits=4, decimal_places=2, default=0)
@@ -273,14 +274,94 @@ class WorkSchedule(TimeStampedModel):
         return cls.objects.get_or_create(company=company)[0]
 
 
+class AttendanceCorrectionRequest(TimeStampedModel):
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        APPROVED = "approved", "Approved"
+        REJECTED = "rejected", "Rejected"
+        CANCELLED = "cancelled", "Cancelled"
+
+    company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name="attendance_corrections")
+    employee = models.ForeignKey(Employee, on_delete=models.CASCADE, related_name="attendance_corrections")
+    attendance = models.ForeignKey(Attendance, on_delete=models.SET_NULL, null=True, blank=True, related_name="correction_requests")
+    requested_date = models.DateField()
+    requested_check_in = models.TimeField(null=True, blank=True)
+    requested_check_out = models.TimeField(null=True, blank=True)
+    reason = models.TextField()
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.PENDING)
+    requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="attendance_correction_requests")
+    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="reviewed_attendance_corrections")
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    reviewer_remarks = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["-requested_date", "-created_at"]
+        constraints = [models.UniqueConstraint(fields=["employee", "requested_date"], condition=Q(status="pending"), name="one_pending_attendance_correction")]
+        indexes = [models.Index(fields=["company", "status", "requested_date"], name="ems_corr_company_status_idx"), models.Index(fields=["company", "employee", "requested_date"], name="ems_corr_company_emp_date_idx")]
+
+    def clean(self):
+        super().clean()
+        if self.requested_date and self.requested_date > timezone.localdate():
+            raise ValidationError({"requested_date": "A correction cannot be requested for a future date."})
+        if self.requested_check_out and not self.requested_check_in:
+            raise ValidationError({"requested_check_out": "Punch in is required before punch out."})
+        if self.requested_check_in and self.requested_check_out and self.requested_check_out < self.requested_check_in:
+            raise ValidationError({"requested_check_out": "Punch out cannot be earlier than punch in."})
+
+
+class LeavePolicy(TimeStampedModel):
+    """Company-owned yearly leave rules. Values are intentionally editable."""
+    company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name="leave_policies")
+    code = models.SlugField(max_length=20)
+    name = models.CharField(max_length=80)
+    annual_days = models.DecimalField(max_digits=6, decimal_places=2, validators=[MinValueValidator(0)])
+    carry_forward_cap = models.DecimalField(max_digits=6, decimal_places=2, default=0, validators=[MinValueValidator(0)])
+    paid = models.BooleanField(default=True)
+    active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["name"]
+        constraints = [models.UniqueConstraint(fields=["company", "code"], name="unique_company_leave_policy")]
+        indexes = [models.Index(fields=["company", "active"], name="ems_lp_comp_active_idx")]
+
+    def __str__(self):
+        return self.name
+
+
+class EmployeeLeaveBalance(TimeStampedModel):
+    employee = models.ForeignKey(Employee, on_delete=models.CASCADE, related_name="leave_balances")
+    company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name="employee_leave_balances")
+    policy = models.ForeignKey(LeavePolicy, on_delete=models.PROTECT, related_name="balances")
+    year = models.PositiveSmallIntegerField()
+    allocated_days = models.DecimalField(max_digits=6, decimal_places=2, default=0)
+    carried_forward_days = models.DecimalField(max_digits=6, decimal_places=2, default=0)
+    adjustment_days = models.DecimalField(max_digits=6, decimal_places=2, default=0)
+    reserved_days = models.DecimalField(max_digits=6, decimal_places=2, default=0)
+    used_days = models.DecimalField(max_digits=6, decimal_places=2, default=0)
+
+    class Meta:
+        ordering = ["-year", "policy__name"]
+        constraints = [models.UniqueConstraint(fields=["employee", "policy", "year"], name="unique_employee_leave_balance")]
+        indexes = [models.Index(fields=["company", "employee", "year"], name="ems_elb_comp_emp_year_idx")]
+
+    @property
+    def total_days(self):
+        return self.allocated_days + self.carried_forward_days + self.adjustment_days
+
+    @property
+    def available_days(self):
+        return self.total_days - self.reserved_days - self.used_days
+
+
 class LeaveRequest(TimeStampedModel):
-    class LeaveType(models.TextChoices):
-        CASUAL="casual", "Casual"; SICK="sick", "Sick"; PRIVILEGE="privilege", "Privilege"
     class Status(models.TextChoices):
         PENDING="pending", "Pending"; APPROVED="approved", "Approved"; REJECTED="rejected", "Rejected"; CANCELLED="cancelled", "Cancelled"
     employee = models.ForeignKey(Employee, on_delete=models.CASCADE, related_name="leave_requests")
     company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name="leave_requests")
-    leave_type = models.CharField(max_length=20, choices=LeaveType.choices)
+    # Keep the legacy code for existing records; new requests also link to a
+    # company policy so leave names and allocations remain configurable.
+    leave_type = models.CharField(max_length=20)
+    policy = models.ForeignKey(LeavePolicy, on_delete=models.SET_NULL, null=True, blank=True, related_name="requests")
     start_date = models.DateField(); end_date = models.DateField(); reason = models.TextField()
     status = models.CharField(max_length=12, choices=Status.choices, default=Status.PENDING)
     approved_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="approved_leaves")
@@ -293,6 +374,11 @@ class LeaveRequest(TimeStampedModel):
         indexes = [models.Index(fields=["company", "employee", "status"], name="ems_leavere_company_0d4f90_idx"), models.Index(fields=["company", "start_date", "end_date"], name="ems_leavere_company_1cb1ae_idx")]
     @property
     def days(self): return (self.end_date - self.start_date).days + 1
+
+    def get_leave_type_display(self):
+        if self.policy_id:
+            return self.policy.name
+        return self.leave_type.replace("_", " ").title()
 
 
 class Payroll(TimeStampedModel):

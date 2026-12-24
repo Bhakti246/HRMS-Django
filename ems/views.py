@@ -9,6 +9,7 @@ from django.contrib import messages
 from django.contrib.auth import logout
 from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
+from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
 from django.db import connections
@@ -18,8 +19,9 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.utils.text import slugify
 from django.contrib.auth.models import User
-from .forms import AttendanceForm, CompanyEventForm, CompanySetupForm, DepartmentForm, DesignationForm, EmployeeDocumentForm, EmployeeForm, EmployeeSalaryForm, JobForm, LeaveForm, PasswordChangeForm, PayrollForm, PayrollPreviewForm, PerformanceForm, SettingForm, WorkScheduleForm
-from .models import Attendance, AttendanceSession, AuditLog, Company, CompanyEvent, CompanyMembership, CompanySetting, Department, Designation, Employee, EmployeeDocument, EmployeeSalary, EmployeeMilestone, Job, LeaveRequest, Notification, Payroll, PerformanceReview, UserAccountProfile, WorkSchedule
+from .forms import AttendanceForm, CompanyEventForm, CompanySetupForm, DepartmentForm, DesignationForm, EmployeeDocumentForm, EmployeeForm, EmployeeSalaryForm, JobForm, LeaveForm, LeavePolicyForm, PasswordChangeForm, PayrollForm, PayrollPreviewForm, PerformanceForm, SettingForm, WorkScheduleForm
+from .models import Attendance, AttendanceSession, AuditLog, Company, CompanyEvent, CompanyMembership, CompanySetting, Department, Designation, Employee, EmployeeDocument, EmployeeLeaveBalance, EmployeeSalary, EmployeeMilestone, Job, LeavePolicy, LeaveRequest, Notification, Payroll, PerformanceReview, UserAccountProfile, WorkSchedule
+from .services.leave import balances_for_employee, leave_days_by_year, submit_leave_request, transition_leave_request
 from .services.payroll import calculate_payroll, month_period
 
 MANAGEMENT_ROLES = {CompanyMembership.Role.OWNER, CompanyMembership.Role.HR_ADMIN, CompanyMembership.Role.HR_MANAGER}
@@ -275,6 +277,8 @@ def setup(request):
             UserAccountProfile.objects.create(user=user, must_change_password=False)
             CompanySetting.objects.create(company=company, name=company.name, timezone=company.timezone)
             WorkSchedule.objects.create(company=company)
+            for code, name, annual_days, carry_forward_cap in (("casual", "Casual", 12, 0), ("sick", "Sick", 8, 0), ("privilege", "Privilege", 15, 30)):
+                LeavePolicy.objects.create(company=company, code=code, name=name, annual_days=annual_days, carry_forward_cap=carry_forward_cap, paid=True)
         request.session["active_company_id"] = company.pk
         login(request, user, backend=settings.AUTHENTICATION_BACKENDS[0])
         messages.success(request, f"Welcome to {company.name}. Your company workspace is ready.")
@@ -610,6 +614,8 @@ def attendance(request):
         records=records.filter(employee=target)
     if request.GET.get("date"): records=records.filter(date=request.GET["date"])
     if request.GET.get("status"): records=records.filter(status=request.GET["status"])
+    for record in records:
+        record.working_days = sum(leave_days_by_year(request.company, record.start_date, record.end_date).values(), 0)
     if request.GET.get("q") and is_admin(request.user, request.company): records=records.filter(Q(employee__employee_id__icontains=request.GET["q"])|Q(employee__user__first_name__icontains=request.GET["q"])|Q(employee__user__last_name__icontains=request.GET["q"]))
     page = paginate(request, records)
     for record in page:
@@ -625,34 +631,77 @@ def attendance_form(request):
 @company_required
 def leaves(request):
     records=LeaveRequest.objects.filter(company=request.company).select_related("employee__user","approved_by")
+    employee = None
     if not is_admin(request.user, request.company):
         employee = employee_or_error(request)
         if not isinstance(employee, Employee): return employee
         records=records.filter(employee=employee)
     if request.GET.get("status"): records=records.filter(status=request.GET["status"])
-    return render(request,"ems/leaves.html",{"records":records,"is_admin":is_admin(request.user, request.company)})
+    balances = []
+    if isinstance(employee, Employee):
+        balances = balances_for_employee(employee)
+    return render(request,"ems/leaves.html",{"records":records,"is_admin":is_admin(request.user, request.company), "balances": balances, "employee": employee})
 @company_required
 def leave_apply(request):
     employee=employee_or_error(request)
     if not isinstance(employee, Employee): return employee
-    form=LeaveForm(request.POST or None)
+    form=LeaveForm(request.POST or None, company=request.company)
     if request.method=="POST" and form.is_valid():
-        overlaps = LeaveRequest.objects.filter(company=request.company, employee=employee, status__in=[LeaveRequest.Status.PENDING, LeaveRequest.Status.APPROVED], start_date__lte=form.cleaned_data["end_date"], end_date__gte=form.cleaned_data["start_date"])
-        if overlaps.exists(): form.add_error(None, "This leave overlaps an existing request.")
-        else: obj=form.save(commit=False); obj.employee=employee; obj.company=request.company; obj.save(); log_event(request, "leave.requested", obj); messages.success(request,"Leave request submitted."); return redirect("ems:leaves")
-    return render(request,"ems/form.html",{"form":form,"title":"Request Leave","cancel_url":"ems:leaves"})
+        try:
+            obj = submit_leave_request(employee=employee, policy=form.cleaned_data["leave_policy"], start_date=form.cleaned_data["start_date"], end_date=form.cleaned_data["end_date"], reason=form.cleaned_data["reason"])
+        except ValidationError as exc:
+            form.add_error(None, exc.message)
+        else:
+            log_event(request, "leave.requested", obj); messages.success(request,"Leave request submitted."); return redirect("ems:leaves")
+    return render(request,"ems/form.html",{"form":form,"title":"Request Leave","cancel_url":"ems:leaves", "leave_balances": balances_for_employee(employee)})
 @admin_required
 def leave_decision(request,pk,status):
     leave=get_object_or_404(LeaveRequest,pk=pk,company=request.company)
     allowed = {LeaveRequest.Status.APPROVED, LeaveRequest.Status.REJECTED}
     if request.method == "POST" and status in allowed and leave.status == LeaveRequest.Status.PENDING:
-        leave.status=status
-        if status == LeaveRequest.Status.APPROVED: leave.approved_by=request.user; leave.approved_at=timezone.now(); fields=["status", "approved_by", "approved_at", "updated_at"]
-        else: leave.rejected_by=request.user; leave.rejected_at=timezone.now(); fields=["status", "rejected_by", "rejected_at", "updated_at"]
-        leave.save(update_fields=fields); log_event(request, f"leave.{status}", leave); messages.success(request,f"Leave {status}.")
+        try:
+            leave = transition_leave_request(leave=leave, status=status, actor=request.user)
+        except ValidationError as exc:
+            messages.error(request, exc.message)
+        else:
+            log_event(request, f"leave.{status}", leave); messages.success(request,f"Leave {status}.")
     elif request.method != "POST":
         return HttpResponseForbidden("POST required")
     return redirect("ems:leaves")
+
+
+@company_required
+def leave_cancel(request, pk):
+    employee = employee_or_error(request)
+    leave = get_object_or_404(LeaveRequest, pk=pk, company=request.company)
+    if request.method != "POST":
+        return HttpResponseForbidden("POST required")
+    if not is_admin(request.user, request.company) and (not isinstance(employee, Employee) or leave.employee_id != employee.pk):
+        return render(request, "403.html", status=403)
+    try:
+        leave = transition_leave_request(leave=leave, status=LeaveRequest.Status.CANCELLED, actor=request.user)
+    except ValidationError as exc:
+        messages.error(request, exc.message)
+    else:
+        log_event(request, "leave.cancelled", leave); messages.success(request, "Leave request cancelled and balance released.")
+    return redirect("ems:leaves")
+
+
+@admin_required
+def leave_policies(request):
+    return render(request, "ems/leave_policies.html", {"records": LeavePolicy.objects.filter(company=request.company)})
+
+
+@admin_required
+def leave_policy_form(request, pk=None):
+    policy = get_object_or_404(LeavePolicy, pk=pk, company=request.company) if pk else None
+    form = LeavePolicyForm(request.POST or None, instance=policy, company=request.company)
+    if request.method == "POST" and form.is_valid():
+        obj = form.save(commit=False); obj.company = request.company; obj.save()
+        log_event(request, "leave_policy.updated" if policy else "leave_policy.created", obj)
+        messages.success(request, "Leave policy saved.")
+        return redirect("ems:leave_policies")
+    return render(request, "ems/form.html", {"form": form, "title": "Edit leave policy" if policy else "Add leave policy", "cancel_url": "ems:leave_policies"})
 
 @company_required
 def payroll(request):

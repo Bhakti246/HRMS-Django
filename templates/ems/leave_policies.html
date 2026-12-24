@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Leave policies | HRMS{% endblock %}
+{% block page_title %}Leave policies{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>Leave policies</h1><p class="muted">Configure yearly leave allocation and carry-forward for this company.</p></div><a class="btn primary" href="{% url 'ems:leave_policy_add' %}">Add leave policy</a></div>
+<section class="card"><div class="table-wrap"><table><thead><tr><th>Code</th><th>Name</th><th>Annual days</th><th>Carry-forward cap</th><th>Paid</th><th>Status</th><th>Action</th></tr></thead><tbody>
+{% for policy in records %}<tr><td>{{ policy.code }}</td><td>{{ policy.name }}</td><td>{{ policy.annual_days }}</td><td>{{ policy.carry_forward_cap }}</td><td>{{ policy.paid|yesno:"Yes,No" }}</td><td><span class="badge {% if policy.active %}active{% else %}inactive{% endif %}">{{ policy.active|yesno:"Active,Inactive" }}</span></td><td><a class="btn small" href="{% url 'ems:leave_policy_edit' policy.pk %}">Edit</a></td></tr>{% empty %}<tr><td colspan="7" class="empty">No leave policies configured. Add Casual, Sick and Privilege policies as required.</td></tr>{% endfor %}
+</tbody></table></div></section>
+{% endblock %}

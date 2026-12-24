@@ -7,8 +7,9 @@ from django.core.management import call_command
 from django.core.cache import cache
 from io import StringIO
 from django.core.files.uploadedfile import SimpleUploadedFile
-from .models import Attendance, AttendanceSession, Company, CompanyHoliday, CompanyMembership, Department, Designation, Employee, EmployeeDocument, EmployeeSalary, LeaveRequest, Payroll, UserAccountProfile, WorkSchedule
+from .models import Attendance, AttendanceSession, Company, CompanyHoliday, CompanyMembership, Department, Designation, Employee, EmployeeDocument, EmployeeLeaveBalance, EmployeeSalary, LeavePolicy, LeaveRequest, Payroll, UserAccountProfile, WorkSchedule
 from .forms import EmployeeForm
+from .services.leave import balances_for_employee, submit_leave_request, transition_leave_request
 from .services.payroll import calculate_payroll
 
 
@@ -290,6 +291,72 @@ class AttendanceWorkflowTests(TestCase):
         self.client.post(reverse("ems:leave_decision", args=[leave.pk, "not-a-status"]))
         leave.refresh_from_db()
         self.assertEqual(leave.status, LeaveRequest.Status.PENDING)
+
+    def leave_policy(self, code="casual", annual_days=12, carry_forward_cap=0):
+        WorkSchedule.objects.update_or_create(company=self.company, defaults={"weekly_offs": [5, 6]})
+        return LeavePolicy.objects.create(company=self.company, code=code, name=code.title(), annual_days=annual_days, carry_forward_cap=carry_forward_cap, paid=True)
+
+    def test_pending_leave_reserves_and_approval_converts_to_used_once(self):
+        policy = self.leave_policy()
+        request = submit_leave_request(employee=self.employee, policy=policy, start_date=date.today(), end_date=date.today(), reason="Personal")
+        balance = EmployeeLeaveBalance.objects.get(employee=self.employee, policy=policy, year=date.today().year)
+        self.assertEqual(balance.reserved_days, 1)
+        self.assertEqual(balance.used_days, 0)
+        transition_leave_request(leave=request, status=LeaveRequest.Status.APPROVED, actor=self.user)
+        balance.refresh_from_db()
+        self.assertEqual(balance.reserved_days, 0)
+        self.assertEqual(balance.used_days, 1)
+        balance.refresh_from_db()
+        self.assertEqual(balance.used_days, 1)
+
+    def test_rejection_and_cancellation_release_reserved_or_used_balance(self):
+        policy = self.leave_policy()
+        rejected = submit_leave_request(employee=self.employee, policy=policy, start_date=date.today(), end_date=date.today(), reason="Reject")
+        transition_leave_request(leave=rejected, status=LeaveRequest.Status.REJECTED, actor=self.user)
+        balance = EmployeeLeaveBalance.objects.get(employee=self.employee, policy=policy, year=date.today().year)
+        self.assertEqual(balance.reserved_days, 0)
+        self.assertEqual(balance.used_days, 0)
+        approved = submit_leave_request(employee=self.employee, policy=policy, start_date=date.today() + timedelta(days=1), end_date=date.today() + timedelta(days=1), reason="Cancel")
+        transition_leave_request(leave=approved, status=LeaveRequest.Status.APPROVED, actor=self.user)
+        transition_leave_request(leave=approved, status=LeaveRequest.Status.CANCELLED, actor=self.user)
+        balance.refresh_from_db()
+        self.assertEqual(balance.used_days, 0)
+
+    def test_leave_excludes_weekends_and_company_holidays(self):
+        policy = self.leave_policy()
+        friday = date.today() + timedelta(days=(4 - date.today().weekday()) % 7)
+        monday = friday + timedelta(days=3)
+        CompanyHoliday.objects.create(company=self.company, date=monday, name="Company holiday")
+        request = submit_leave_request(employee=self.employee, policy=policy, start_date=friday, end_date=monday, reason="Long weekend")
+        balance = EmployeeLeaveBalance.objects.get(employee=self.employee, policy=policy, year=friday.year)
+        self.assertEqual(balance.reserved_days, 1)
+        self.assertEqual(request.days, 4)
+
+    def test_leave_spanning_years_splits_reservation_by_year(self):
+        policy = self.leave_policy(code="privilege", annual_days=15, carry_forward_cap=30)
+        request = submit_leave_request(employee=self.employee, policy=policy, start_date=date(date.today().year, 12, 31), end_date=date(date.today().year + 1, 1, 4), reason="Year boundary")
+        first = EmployeeLeaveBalance.objects.get(employee=self.employee, policy=policy, year=date.today().year)
+        second = EmployeeLeaveBalance.objects.get(employee=self.employee, policy=policy, year=date.today().year + 1)
+        self.assertEqual(first.reserved_days, 1)
+        self.assertEqual(second.reserved_days, 2)
+        self.assertEqual(request.policy, policy)
+
+    def test_legacy_approved_leave_counts_when_balance_is_first_created(self):
+        policy = self.leave_policy()
+        LeaveRequest.objects.create(company=self.company, employee=self.employee, leave_type="casual", start_date=date.today(), end_date=date.today(), reason="Legacy", status=LeaveRequest.Status.APPROVED)
+        balance = balances_for_employee(self.employee)[0]
+        self.assertEqual(balance.used_days, 1)
+        self.assertEqual(balance.reserved_days, 0)
+
+    def test_leave_policy_is_company_scoped(self):
+        policy = self.leave_policy()
+        other_company = Company.objects.create(name="Other Leave Company", slug="other-leave-company")
+        other_department = Department.objects.create(company=other_company, name="Other Department")
+        other_designation = Designation.objects.create(company=other_company, name="Other Designation")
+        other_user = User.objects.create_user("other-leave@example.test", password="Password@123")
+        other_employee = Employee.objects.create(company=other_company, user=other_user, employee_id="OTHER-001", department=other_department, designation=other_designation, phone="9111111111", joining_date=date.today())
+        with self.assertRaises(LeavePolicy.DoesNotExist):
+            submit_leave_request(employee=other_employee, policy=policy, start_date=date.today(), end_date=date.today(), reason="Cross tenant")
 
     def test_employee_document_is_private_and_downloadable_only_by_owner(self):
         response = self.client.post(reverse("ems:document_upload"), {

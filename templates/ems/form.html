@@ -15,6 +15,10 @@
       <p><a class="text-link" href="{% url 'ems:work_schedule' %}">Configure working hours and attendance/payroll policy</a></p>
     {% endif %}
 
+    {% if leave_balances %}
+      <div class="card form-context"><h2>Available leave before this request</h2><div class="info-list">{% for balance in leave_balances %}<div><span>{{ balance.policy.name }}</span><strong>{{ balance.available_days }} days available</strong></div>{% endfor %}</div><p class="muted small-note">Weekends and company holidays do not consume leave. Pending requests reserve balance.</p></div>
+    {% endif %}
+
     <form method="post" enctype="multipart/form-data" class="form-grid">
       {% csrf_token %}
       {% for field in form %}
