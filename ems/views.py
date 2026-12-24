@@ -652,7 +652,10 @@ def leave_apply(request):
         except ValidationError as exc:
             form.add_error(None, exc.message)
         else:
-            log_event(request, "leave.requested", obj); messages.success(request,"Leave request submitted."); return redirect("ems:leaves")
+            log_event(request, "leave.requested", obj)
+            for member in CompanyMembership.objects.filter(company=request.company, role__in=MANAGEMENT_ROLES).exclude(user=request.user):
+                create_notification(request.company, member.user, "leave", "New leave request", f"{employee.full_name} applied for leave.", "/leave/")
+            messages.success(request,"Leave request submitted."); return redirect("ems:leaves")
     return render(request,"ems/form.html",{"form":form,"title":"Request Leave","cancel_url":"ems:leaves", "leave_balances": balances_for_employee(employee)})
 @admin_required
 def leave_decision(request,pk,status):
@@ -664,7 +667,9 @@ def leave_decision(request,pk,status):
         except ValidationError as exc:
             messages.error(request, exc.message)
         else:
-            log_event(request, f"leave.{status}", leave); messages.success(request,f"Leave {status}.")
+            log_event(request, f"leave.{status}", leave)
+            create_notification(request.company, leave.employee.user, "leave", f"Leave {status}", f"Your leave from {leave.start_date} to {leave.end_date} was {status}.", "/leave/")
+            messages.success(request,f"Leave {status}.")
     elif request.method != "POST":
         return HttpResponseForbidden("POST required")
     return redirect("ems:leaves")
