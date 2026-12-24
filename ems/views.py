@@ -614,8 +614,6 @@ def attendance(request):
         records=records.filter(employee=target)
     if request.GET.get("date"): records=records.filter(date=request.GET["date"])
     if request.GET.get("status"): records=records.filter(status=request.GET["status"])
-    for record in records:
-        record.working_days = sum(leave_days_by_year(request.company, record.start_date, record.end_date).values(), 0)
     if request.GET.get("q") and is_admin(request.user, request.company): records=records.filter(Q(employee__employee_id__icontains=request.GET["q"])|Q(employee__user__first_name__icontains=request.GET["q"])|Q(employee__user__last_name__icontains=request.GET["q"]))
     page = paginate(request, records)
     for record in page:
@@ -637,6 +635,8 @@ def leaves(request):
         if not isinstance(employee, Employee): return employee
         records=records.filter(employee=employee)
     if request.GET.get("status"): records=records.filter(status=request.GET["status"])
+    for record in records:
+            record.working_days = sum(leave_days_by_year(request.company, record.start_date, record.end_date).values(), 0)
     balances = []
     if isinstance(employee, Employee):
         balances = balances_for_employee(employee)

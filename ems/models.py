@@ -261,7 +261,6 @@ class WorkSchedule(TimeStampedModel):
     company = models.OneToOneField(Company, on_delete=models.CASCADE, related_name="work_schedule")
     expected_daily_hours = models.DecimalField(max_digits=4, decimal_places=2, default=8)
     half_day_hours = models.DecimalField(max_digits=4, decimal_places=2, default=4)
-    shift_start_time = models.TimeField(default=datetime.min.time().replace(hour=9))
     grace_minutes = models.PositiveIntegerField(default=0)
     attendance_deduction_per_absent_day = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     overtime_multiplier = models.DecimalField(max_digits=4, decimal_places=2, default=0)
@@ -272,41 +271,6 @@ class WorkSchedule(TimeStampedModel):
     @classmethod
     def current(cls, company):
         return cls.objects.get_or_create(company=company)[0]
-
-
-class AttendanceCorrectionRequest(TimeStampedModel):
-    class Status(models.TextChoices):
-        PENDING = "pending", "Pending"
-        APPROVED = "approved", "Approved"
-        REJECTED = "rejected", "Rejected"
-        CANCELLED = "cancelled", "Cancelled"
-
-    company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name="attendance_corrections")
-    employee = models.ForeignKey(Employee, on_delete=models.CASCADE, related_name="attendance_corrections")
-    attendance = models.ForeignKey(Attendance, on_delete=models.SET_NULL, null=True, blank=True, related_name="correction_requests")
-    requested_date = models.DateField()
-    requested_check_in = models.TimeField(null=True, blank=True)
-    requested_check_out = models.TimeField(null=True, blank=True)
-    reason = models.TextField()
-    status = models.CharField(max_length=12, choices=Status.choices, default=Status.PENDING)
-    requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="attendance_correction_requests")
-    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="reviewed_attendance_corrections")
-    reviewed_at = models.DateTimeField(null=True, blank=True)
-    reviewer_remarks = models.TextField(blank=True)
-
-    class Meta:
-        ordering = ["-requested_date", "-created_at"]
-        constraints = [models.UniqueConstraint(fields=["employee", "requested_date"], condition=Q(status="pending"), name="one_pending_attendance_correction")]
-        indexes = [models.Index(fields=["company", "status", "requested_date"], name="ems_corr_company_status_idx"), models.Index(fields=["company", "employee", "requested_date"], name="ems_corr_company_emp_date_idx")]
-
-    def clean(self):
-        super().clean()
-        if self.requested_date and self.requested_date > timezone.localdate():
-            raise ValidationError({"requested_date": "A correction cannot be requested for a future date."})
-        if self.requested_check_out and not self.requested_check_in:
-            raise ValidationError({"requested_check_out": "Punch in is required before punch out."})
-        if self.requested_check_in and self.requested_check_out and self.requested_check_out < self.requested_check_in:
-            raise ValidationError({"requested_check_out": "Punch out cannot be earlier than punch in."})
 
 
 class LeavePolicy(TimeStampedModel):
